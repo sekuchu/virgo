@@ -164,6 +164,7 @@ fn win98_caption_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
     resp
 }
 
+// This does start a window resize when the pointer is near an edge and it relies on the egui viewport commands.
 fn handle_edge_resize(ui: &egui::Ui, rect: egui::Rect) {
     if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
@@ -196,6 +197,7 @@ fn handle_edge_resize(ui: &egui::Ui, rect: egui::Rect) {
     }
 }
 
+// This does draw the draggable Win98 title bar and it relies on draw_title_gradient and win98_caption_button.
 fn draw_win98_title_bar(ui: &mut egui::Ui, title: &str) {
     egui::Panel::top("win98_title_bar")
         .show_separator_line(false)
