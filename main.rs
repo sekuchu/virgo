@@ -109,6 +109,7 @@ fn win98_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     resp
 }
 
+// This does fill a rect with the Win98 title bar gradient and it relies on the navy and blue colors.
 fn draw_title_gradient(painter: &egui::Painter, rect: egui::Rect) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), WIN98_NAVY);
@@ -120,6 +121,7 @@ fn draw_title_gradient(painter: &egui::Painter, rect: egui::Rect) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
+// This does draw a minimize, maximize or close button and it relies on draw_bevel and the kind value.
 fn win98_caption_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::click());
     let pressed = resp.is_pointer_button_down_on();
