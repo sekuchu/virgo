@@ -15,6 +15,7 @@ use wry::{
     dpi::{PhysicalPosition, PhysicalSize},
 };
 
+// This does hold the Win98 color palette used by every widget.
 const WIN98_BG: Color32 = Color32::from_rgb(192, 192, 192);
 const WIN98_LIGHT: Color32 = Color32::WHITE;
 const WIN98_MID: Color32 = Color32::from_rgb(223, 223, 223);
@@ -24,6 +25,7 @@ const WIN98_NAVY: Color32 = Color32::from_rgb(0, 0, 128);
 const WIN98_BLUE_END: Color32 = Color32::from_rgb(16, 132, 208);
 const WIN98_TEAL: Color32 = Color32::from_rgb(0, 128, 128);
 
+// This does make egui look like Win98 and it relies on the WIN98_* colors.
 fn apply_win98_style(ctx: &egui::Context) {
     ctx.tessellation_options_mut(|t| t.feathering = false);
 
