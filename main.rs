@@ -68,6 +68,7 @@ fn apply_win98_style(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
+// This does draw a raised or sunken Win98 bevel and it relies on the WIN98_* colors.
 fn draw_bevel(painter: &egui::Painter, rect: egui::Rect, sunken: bool) {
     let (tl_outer, tl_inner, br_inner, br_outer) = if sunken {
         (WIN98_SHADOW, WIN98_DARK, WIN98_MID, WIN98_LIGHT)
@@ -88,6 +89,7 @@ fn draw_bevel(painter: &egui::Painter, rect: egui::Rect, sunken: bool) {
     draw_ring(rect.shrink(1.0), tl_inner, br_inner);
 }
 
+// This does draw a Win98 button and it relies on draw_bevel.
 fn win98_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let galley = ui
         .painter()
