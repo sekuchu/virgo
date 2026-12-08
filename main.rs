@@ -486,7 +486,7 @@ impl Browser {
     fn navigate(&mut self, ctx: &egui::Context) {
         let target = self.url.trim();
         if target.is_empty() {
-            return;
+            return ;
         }
         let lower = target.to_ascii_lowercase();
         let normalized = if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -549,7 +549,7 @@ impl Browser {
                         });
                         self.focus_bar_once = true;
                     }
-                    ui.label("wry (HTML, CSS, JavaScript, images)");
+                    ui.label("wry (WebView2)");
                     ui.add_space(10.0);
                     if win98_button(ui, "blitz (Pure Rust)").clicked() {
                         self.engine =
@@ -570,8 +570,8 @@ impl eframe::App for Browser {
 
         let title = match &self.engine {
             None => "Virgo",
-            Some(Engine::WebView2 { .. }) => "Virgo - WebView2",
-            Some(Engine::Blitz(_)) => "Virgo - Blitz",
+            Some(Engine::WebView2 { .. }) => "virgo the WebView2 based variant",
+            Some(Engine::Blitz(_)) => "virgo the useless Blitz variant",
         };
         draw_win98_title_bar(ui, title);
 
@@ -710,7 +710,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Virgo",
+        "virgo",
         options,
         Box::new(|cc| {
             apply_win98_style(&cc.egui_ctx);
