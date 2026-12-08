@@ -274,6 +274,7 @@ fn draw_win98_title_bar(ui: &mut egui::Ui, title: &str) {
         });
 }
 
+// This does hold the selected browsing engine and it relies on wry WebView2 or the Blitz state.
 enum Engine {
     WebView2 {
         webview: Option<WebView>,
@@ -284,6 +285,7 @@ enum Engine {
 
 type FetchResult = (u64, Result<(String, String), String>);
 
+// This does hold the state of the pure Rust engine and it relies on tokio, blitz_net and the vello renderer.
 struct BlitzState {
     rt: tokio::runtime::Runtime,
     net: Arc<blitz_net::Provider>,
@@ -300,6 +302,7 @@ struct BlitzState {
 }
 
 impl BlitzState {
+    // This does build a Blitz state with its runtime and network provider and it relies on the tokio runtime and blitz_net.
     fn new(ctx: egui::Context) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
