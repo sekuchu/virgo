@@ -330,6 +330,7 @@ impl BlitzState {
         }
     }
 
+    // This does fetch a page in the background and it relies on the blitz_net provider and the fetch channel.
     fn navigate(&mut self, url_str: &str, ctx: &egui::Context) {
         let Ok(url) = Url::parse(url_str) else {
             self.status = Some(format!("Invalid URL: {url_str}"));
@@ -355,6 +356,7 @@ impl BlitzState {
         });
     }
 
+    // This does paint the page into the panel and it relies on the Blitz document, the vello renderer and the egui texture.
     fn render(&mut self, ui: &mut egui::Ui, panel_rect: egui::Rect, nav_url: &mut Option<String>) {
         while let Ok((id, res)) = self.rx.try_recv() {
             if id != self.nav_id {
