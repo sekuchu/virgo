@@ -474,6 +474,7 @@ impl BlitzState {
 }
 
 #[derive(Default)]
+// This does hold the whole browser window state and it relies on the selected engine.
 struct Browser {
     url: String,
     engine: Option<Engine>,
@@ -481,6 +482,7 @@ struct Browser {
 }
 
 impl Browser {
+    // This does load the typed address in the current engine and it relies on the engine variant.
     fn navigate(&mut self, ctx: &egui::Context) {
         let target = self.url.trim();
         if target.is_empty() {
@@ -507,6 +509,7 @@ impl Browser {
         }
     }
 
+    // This does draw the engine chooser dialog and it relies on win98_button and the bevel helpers.
     fn show_engine_chooser(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(WIN98_TEAL).inner_margin(Margin::same(3)))
@@ -560,6 +563,7 @@ impl Browser {
 }
 
 impl eframe::App for Browser {
+    // This does lay out the title bar, the address bar and the page area and it relies on every draw helper and the selected engine.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let window_rect = ui.max_rect();
         handle_edge_resize(ui, window_rect);
@@ -696,6 +700,7 @@ impl eframe::App for Browser {
     }
 }
 
+// This does start the app window and it relies on apply_win98_style.
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
