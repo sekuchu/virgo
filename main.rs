@@ -15,7 +15,7 @@ use wry::{
     dpi::{PhysicalPosition, PhysicalSize},
 };
 
-// This does hold the Win98 color palette used by every widget.
+// This holds the Win98 color palette used by every widget.
 const WIN98_BG: Color32 = Color32::from_rgb(192, 192, 192);
 const WIN98_LIGHT: Color32 = Color32::WHITE;
 const WIN98_MID: Color32 = Color32::from_rgb(223, 223, 223);
@@ -25,7 +25,7 @@ const WIN98_NAVY: Color32 = Color32::from_rgb(0, 0, 128);
 const WIN98_BLUE_END: Color32 = Color32::from_rgb(16, 132, 208);
 const WIN98_TEAL: Color32 = Color32::from_rgb(0, 128, 128);
 
-// This does make egui look like Win98 and it relies on the WIN98_* colors.
+// This makes egui look like Win98 and it relies on the WIN98_* colors.
 fn apply_win98_style(ctx: &egui::Context) {
     ctx.tessellation_options_mut(|t| t.feathering = false);
 
@@ -68,7 +68,7 @@ fn apply_win98_style(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
-// This does draw a raised or sunken Win98 bevel and it relies on the WIN98_* colors.
+// This draws a raised or sunken Win98 bevel and it relies on the WIN98_* colors.
 fn draw_bevel(painter: &egui::Painter, rect: egui::Rect, sunken: bool) {
     let (tl_outer, tl_inner, br_inner, br_outer) = if sunken {
         (WIN98_SHADOW, WIN98_DARK, WIN98_MID, WIN98_LIGHT)
@@ -89,7 +89,7 @@ fn draw_bevel(painter: &egui::Painter, rect: egui::Rect, sunken: bool) {
     draw_ring(rect.shrink(1.0), tl_inner, br_inner);
 }
 
-// This does draw a Win98 button and it relies on draw_bevel.
+// This draws a Win98 button and it relies on draw_bevel.
 fn win98_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let galley = ui
         .painter()
@@ -109,7 +109,7 @@ fn win98_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     resp
 }
 
-// This does fill a rect with the Win98 title bar gradient and it relies on the navy and blue colors.
+// This fills a rect with the Win98 title bar gradient and it relies on the navy and blue colors.
 fn draw_title_gradient(painter: &egui::Painter, rect: egui::Rect) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), WIN98_NAVY);
@@ -121,7 +121,7 @@ fn draw_title_gradient(painter: &egui::Painter, rect: egui::Rect) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
-// This does draw a minimize, maximize or close button and it relies on draw_bevel and the kind value.
+// This draws a minimize, maximize or close button and it relies on draw_bevel and the kind value.
 fn win98_caption_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::click());
     let pressed = resp.is_pointer_button_down_on();
@@ -164,7 +164,7 @@ fn win98_caption_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
     resp
 }
 
-// This does start a window resize when the pointer is near an edge and it relies on the egui viewport commands.
+// This starts a window resize when the pointer is near an edge and it relies on the egui viewport commands.
 fn handle_edge_resize(ui: &egui::Ui, rect: egui::Rect) {
     if ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
@@ -197,7 +197,7 @@ fn handle_edge_resize(ui: &egui::Ui, rect: egui::Rect) {
     }
 }
 
-// This does draw the draggable Win98 title bar and it relies on draw_title_gradient and win98_caption_button.
+// This draws the draggable Win98 title bar and it relies on draw_title_gradient and win98_caption_button.
 fn draw_win98_title_bar(ui: &mut egui::Ui, title: &str) {
     egui::Panel::top("win98_title_bar")
         .show_separator_line(false)
@@ -274,7 +274,7 @@ fn draw_win98_title_bar(ui: &mut egui::Ui, title: &str) {
         });
 }
 
-// This does hold the selected browsing engine and it relies on wry WebView2 or the Blitz state.
+// This holds the selected browsing engine and it relies on wry WebView2 or the Blitz state.
 enum Engine {
     WebView2 {
         webview: Option<WebView>,
@@ -285,7 +285,7 @@ enum Engine {
 
 type FetchResult = (u64, Result<(String, String), String>);
 
-// This does hold the state of the pure Rust engine and it relies on tokio, blitz_net and the vello renderer.
+// This holds the state of the pure Rust engine and it relies on tokio, blitz_net and the vello renderer.
 struct BlitzState {
     rt: tokio::runtime::Runtime,
     net: Arc<blitz_net::Provider>,
@@ -302,7 +302,7 @@ struct BlitzState {
 }
 
 impl BlitzState {
-    // This does build a Blitz state with its runtime and network provider and it relies on the tokio runtime and blitz_net.
+    // This builds a Blitz state with its runtime and network provider and it relies on the tokio runtime and blitz_net.
     fn new(ctx: egui::Context) -> Self {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -330,7 +330,7 @@ impl BlitzState {
         }
     }
 
-    // This does fetch a page in the background and it relies on the blitz_net provider and the fetch channel.
+    // This fetches a page in the background and it relies on the blitz_net provider and the fetch channel.
     fn navigate(&mut self, url_str: &str, ctx: &egui::Context) {
         let Ok(url) = Url::parse(url_str) else {
             self.status = Some(format!("Invalid URL: {url_str}"));
@@ -356,7 +356,7 @@ impl BlitzState {
         });
     }
 
-    // This does paint the page into the panel and it relies on the Blitz document, the vello renderer and the egui texture.
+    // This paints the page into the panel and it relies on the Blitz document, the vello renderer and the egui texture.
     fn render(&mut self, ui: &mut egui::Ui, panel_rect: egui::Rect, nav_url: &mut Option<String>) {
         while let Ok((id, res)) = self.rx.try_recv() {
             if id != self.nav_id {
@@ -474,15 +474,15 @@ impl BlitzState {
 }
 
 #[derive(Default)]
-// This does hold the whole browser window state and it relies on the selected engine.
+// This holds the whole browser window state and it relies on the selected engine.
 struct Browser {
     url: String,
     engine: Option<Engine>,
     focus_bar_once: bool,
 }
 
+// This loads the typed address in the current engine and it relies on the engine variant.
 impl Browser {
-    // This does load the typed address in the current engine and it relies on the engine variant.
     fn navigate(&mut self, ctx: &egui::Context) {
         let target = self.url.trim();
         if target.is_empty() {
@@ -509,7 +509,7 @@ impl Browser {
         }
     }
 
-    // This does draw the engine chooser dialog and it relies on win98_button and the bevel helpers.
+    // This draws the engine chooser dialog and it relies on win98_button and the bevel helpers.
     fn show_engine_chooser(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(WIN98_TEAL).inner_margin(Margin::same(3)))
@@ -562,8 +562,8 @@ impl Browser {
     }
 }
 
+// This lays out the title bar, the address bar and the page area and it relies on every draw helper and the selected engine.
 impl eframe::App for Browser {
-    // This does lay out the title bar, the address bar and the page area and it relies on every draw helper and the selected engine.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let window_rect = ui.max_rect();
         handle_edge_resize(ui, window_rect);
@@ -700,7 +700,7 @@ impl eframe::App for Browser {
     }
 }
 
-// This does start the app window and it relies on apply_win98_style.
+// This starts the app window and it relies on apply_win98_style.
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
