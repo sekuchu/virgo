@@ -11,9 +11,11 @@ use blitz_traits::shell::{ColorScheme, Viewport};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, ResizeDirection, Shadow, Stroke};
 use url::Url;
 use wry::{
-    Rect, WebView, WebViewBuilder,
+    Rect, Theme, WebView, WebViewBuilder,
     dpi::{PhysicalPosition, PhysicalSize},
 };
+#[cfg(windows)]
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 
 // This holds the Win98 color palette used by every widget.
 const WIN98_BG: Color32 = Color32::from_rgb(192, 192, 192);
@@ -24,6 +26,9 @@ const WIN98_DARK: Color32 = Color32::BLACK;
 const WIN98_NAVY: Color32 = Color32::from_rgb(0, 0, 128);
 const WIN98_BLUE_END: Color32 = Color32::from_rgb(16, 132, 208);
 const WIN98_TEAL: Color32 = Color32::from_rgb(0, 128, 128);
+
+// This does hold the page that the browser opens by default.
+const DEFAULT_URL: &str = "https://searchbare.com/";
 
 // This makes egui look like Win98 and it relies on the WIN98_* colors.
 fn apply_win98_style(ctx: &egui::Context) {
@@ -274,11 +279,53 @@ fn draw_win98_title_bar(ui: &mut egui::Ui, title: &str) {
         });
 }
 
+// This says if the web pages use a light or a dark color scheme and it relies on the engine that shows the page.
+#[derive(Clone, Copy, PartialEq)]
+enum SiteTheme {
+    Light,
+    Dark,
+}
+
+impl SiteTheme {
+    // This gives the other theme of the site.
+    fn toggled(self) -> Self {
+        match self {
+            SiteTheme::Light => SiteTheme::Dark,
+            SiteTheme::Dark => SiteTheme::Light,
+        }
+    }
+
+    // This gives the short name shown on the theme button.
+    fn label(self) -> &'static str {
+        match self {
+            SiteTheme::Light => "Light",
+            SiteTheme::Dark => "Dark",
+        }
+    }
+
+    // This gives the Blitz color scheme for the site and it relies on blitz_traits ColorScheme.
+    fn color_scheme(self) -> ColorScheme {
+        match self {
+            SiteTheme::Light => ColorScheme::Light,
+            SiteTheme::Dark => ColorScheme::Dark,
+        }
+    }
+
+    // This gives the wry theme for the site.
+    fn wry_theme(self) -> Theme {
+        match self {
+            SiteTheme::Light => Theme::Light,
+            SiteTheme::Dark => Theme::Dark,
+        }
+    }
+}
+
 // This holds the selected browsing engine and it relies on wry WebView2 or the Blitz state.
 enum Engine {
     WebView2 {
         webview: Option<WebView>,
         last_bounds: Option<(i32, i32, u32, u32)>,
+        last_theme: Option<SiteTheme>,
     },
     Blitz(Box<BlitzState>),
 }
@@ -298,6 +345,7 @@ struct BlitzState {
     texture: Option<egui::TextureHandle>,
     last_viewport: (u32, u32, f32),
     needs_paint: bool,
+    scheme: ColorScheme,
     status: Option<String>,
 }
 
@@ -326,6 +374,7 @@ impl BlitzState {
             texture: None,
             last_viewport: (0, 0, 0.0),
             needs_paint: false,
+            scheme: ColorScheme::Light,
             status: None,
         }
     }
@@ -357,7 +406,13 @@ impl BlitzState {
     }
 
     // This paints the page into the panel and it relies on the Blitz document, the vello renderer and the egui texture.
-    fn render(&mut self, ui: &mut egui::Ui, panel_rect: egui::Rect, nav_url: &mut Option<String>) {
+    fn render(
+        &mut self,
+        ui: &mut egui::Ui,
+        panel_rect: egui::Rect,
+        nav_url: &mut Option<String>,
+        site_theme: SiteTheme,
+    ) {
         while let Ok((id, res)) = self.rx.try_recv() {
             if id != self.nav_id {
                 continue;
@@ -398,11 +453,14 @@ impl BlitzState {
             if doc.poll(None) {
                 self.needs_paint = true;
             }
-            if self.last_viewport != (w, h, scale) {
+            let scheme = site_theme.color_scheme();
+            if self.last_viewport != (w, h, scale) || self.scheme != scheme {
                 self.last_viewport = (w, h, scale);
+                self.scheme = scheme;
                 doc.inner_mut()
-                    .set_viewport(Viewport::new(w, h, scale, ColorScheme::Light));
+                    .set_viewport(Viewport::new(w, h, scale, scheme));
                 self.renderer.resize(w, h);
+                doc.poll(None);
                 self.needs_paint = true;
             }
 
@@ -473,12 +531,24 @@ impl BlitzState {
     }
 }
 
-#[derive(Default)]
 // This holds the whole browser window state and it relies on the selected engine.
 struct Browser {
     url: String,
     engine: Option<Engine>,
     focus_bar_once: bool,
+    site_theme: SiteTheme,
+}
+
+impl Default for Browser {
+    // This starts with an empty address bar and it relies on the default page load.
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            engine: None,
+            focus_bar_once: false,
+            site_theme: SiteTheme::Light,
+        }
+    }
 }
 
 // This loads the typed address in the current engine and it relies on the engine variant.
@@ -506,6 +576,13 @@ impl Browser {
             }
             Some(Engine::Blitz(blitz)) => blitz.navigate(&normalized, ctx),
             _ => {}
+        }
+    }
+
+    // This opens the default page without typing it in the address bar and it relies on DEFAULT_URL.
+    fn load_start_page(&mut self, ctx: &egui::Context) {
+        if let Some(Engine::Blitz(blitz)) = &mut self.engine {
+            blitz.navigate(DEFAULT_URL, ctx);
         }
     }
 
@@ -546,8 +623,10 @@ impl Browser {
                         self.engine = Some(Engine::WebView2 {
                             webview: None,
                             last_bounds: None,
+                            last_theme: None,
                         });
                         self.focus_bar_once = true;
+                        self.load_start_page(ui.ctx());
                     }
                     ui.label("wry (WebView2)");
                     ui.add_space(10.0);
@@ -555,6 +634,7 @@ impl Browser {
                         self.engine =
                             Some(Engine::Blitz(Box::new(BlitzState::new(ui.ctx().clone()))));
                         self.focus_bar_once = true;
+                        self.load_start_page(ui.ctx());
                     }
                     ui.label("pure rust (DISCLAIMER, NO JAVASCRIPT)");
                 });
@@ -588,6 +668,8 @@ impl eframe::App for Browser {
 
         let mut focus_address_bar = false;
         let mut trigger_nav = false;
+        let mut toggle_site_theme = false;
+        let site_theme = self.site_theme;
 
         let top_resp = egui::Panel::top("address_bar")
             .show_separator_line(false)
@@ -596,6 +678,10 @@ impl eframe::App for Browser {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if win98_button(ui, "Go").clicked() {
                         trigger_nav = true;
+                    }
+                    let theme_label = format!("Theme: {}", site_theme.label());
+                    if win98_button(ui, &theme_label).clicked() {
+                        toggle_site_theme = true;
                     }
                     let mut enter = false;
                     let box_resp = egui::Frame::new()
@@ -633,6 +719,11 @@ impl eframe::App for Browser {
             .response;
         draw_bevel(ui.painter(), top_resp.rect.shrink2(egui::vec2(3.0, 0.0)), false);
 
+        if toggle_site_theme {
+            self.site_theme = self.site_theme.toggled();
+            ui.ctx().request_repaint();
+        }
+
         let mut link_nav = None;
         let content_rect = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(WIN98_BG).inner_margin(Margin::same(4)))
@@ -640,7 +731,7 @@ impl eframe::App for Browser {
                 let outer = ui.max_rect();
                 let inner = outer.shrink(2.0);
                 if let Some(Engine::Blitz(blitz)) = &mut self.engine {
-                    blitz.render(ui, inner, &mut link_nav);
+                    blitz.render(ui, inner, &mut link_nav, site_theme);
                 } else {
                     ui.painter()
                         .rect_filled(inner, CornerRadius::ZERO, WIN98_LIGHT);
@@ -658,9 +749,15 @@ impl eframe::App for Browser {
             self.navigate(ui.ctx());
         }
 
+        let start_url = if self.url.trim().is_empty() {
+            DEFAULT_URL.to_owned()
+        } else {
+            self.url.clone()
+        };
         if let Some(Engine::WebView2 {
             webview,
             last_bounds,
+            last_theme,
         }) = &mut self.engine
         {
             let scale = ui.ctx().pixels_per_point();
@@ -679,18 +776,25 @@ impl eframe::App for Browser {
                 if focus_address_bar {
                     let _ = wv.focus_parent();
                 }
+                if *last_theme != Some(site_theme) {
+                    *last_theme = Some(site_theme);
+                    let _ = wv.set_theme(site_theme.wry_theme());
+                }
                 if *last_bounds != Some(bounds) {
                     *last_bounds = Some(bounds);
                     let _ = wv.set_bounds(wry_rect);
                 }
             } else {
                 match WebViewBuilder::new()
+                    .with_theme(site_theme.wry_theme())
+                    .with_url(start_url)
                     .with_focused(false)
                     .with_bounds(wry_rect)
                     .build_as_child(frame)
                 {
                     Ok(wv) => {
                         *last_bounds = Some(bounds);
+                        *last_theme = Some(site_theme);
                         *webview = Some(wv);
                     }
                     Err(err) => eprintln!("Failed to create webview: {err}"),
