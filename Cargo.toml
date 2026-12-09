@@ -8,14 +8,10 @@ name = "virgo"
 path = "main.rs"
 
 [dependencies]
-anyrender = "0.15"
-anyrender_vello_cpu = "0.19"
-blitz-dom = { version = "0.3.0-beta.6", default-features = false, features = ["svg", "woff", "system-fonts", "text-transform-icu"] }
-blitz-html = { version = "0.3.0-beta.6", default-features = false }
-blitz-net = { version = "0.3.0-beta.6", default-features = false }
-blitz-paint = { version = "0.3.0-beta.6", default-features = false, features = ["scrollbars"] }
-blitz-traits = { version = "0.3.0-beta.6", default-features = false }
+dpi = "0.1"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+euclid = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+servo = "0.8"
 url = "2.5"
 wry = "0.58"

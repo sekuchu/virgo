@@ -1,13 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::{Arc, mpsc};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use anyrender::ImageRenderer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{Document, DocumentConfig, UserAgentStylesheet};
-use blitz_html::HtmlDocument;
-use blitz_paint::paint_scene;
-use blitz_traits::shell::{ColorScheme, Viewport};
+use dpi::PhysicalSize as PageSize;
+use euclid::{Box2D, Point2D, Scale};
+use servo::{
+    InputEvent, MouseButton, MouseButtonAction, MouseButtonEvent, MouseMoveEvent,
+    RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, WebView as ServoWebView,
+    WebViewBuilder as ServoWebViewBuilder, WebViewPoint, WheelDelta, WheelEvent, WheelMode,
+};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, ResizeDirection, Shadow, Stroke};
 use url::Url;
 use wry::{
@@ -28,7 +31,7 @@ const WIN98_BLUE_END: Color32 = Color32::from_rgb(16, 132, 208);
 const WIN98_TEAL: Color32 = Color32::from_rgb(0, 128, 128);
 
 // This does hold the page that the browser opens by default.
-const DEFAULT_URL: &str = "https://searchbare.com/";
+const DEFAULT_URL: &str = "https://search.lumy.live/";
 
 // This makes egui look like Win98 and it relies on the WIN98_* colors.
 fn apply_win98_style(ctx: &egui::Context) {
@@ -303,11 +306,11 @@ impl SiteTheme {
         }
     }
 
-    // This gives the Blitz color scheme for the site and it relies on blitz_traits ColorScheme.
-    fn color_scheme(self) -> ColorScheme {
+    // This gives the Servo page theme and it relies on the Servo Theme type.
+    fn servo_theme(self) -> servo::Theme {
         match self {
-            SiteTheme::Light => ColorScheme::Light,
-            SiteTheme::Dark => ColorScheme::Dark,
+            SiteTheme::Light => servo::Theme::Light,
+            SiteTheme::Dark => servo::Theme::Dark,
         }
     }
 
@@ -320,213 +323,225 @@ impl SiteTheme {
     }
 }
 
-// This holds the selected browsing engine and it relies on wry WebView2 or the Blitz state.
+// This holds the selected browsing engine and it relies on wry WebView2 or the Servo state.
 enum Engine {
     WebView2 {
         webview: Option<WebView>,
         last_bounds: Option<(i32, i32, u32, u32)>,
         last_theme: Option<SiteTheme>,
     },
-    Blitz(Box<BlitzState>),
+    Servo(Box<ServoState>),
 }
 
-type FetchResult = (u64, Result<(String, String), String>);
+// This turns an egui point into a page point and it relies on the panel rect.
+fn to_webview_point(panel_rect: egui::Rect, pos: egui::Pos2) -> WebViewPoint {
+    WebViewPoint::Device(Point2D::new(
+        pos.x - panel_rect.min.x,
+        pos.y - panel_rect.min.y,
+    ))
+}
 
-// This holds the state of the pure Rust engine and it relies on tokio, blitz_net and the vello renderer.
-struct BlitzState {
-    rt: tokio::runtime::Runtime,
-    net: Arc<blitz_net::Provider>,
-    tx: mpsc::Sender<FetchResult>,
-    rx: mpsc::Receiver<FetchResult>,
-    nav_id: u64,
-    doc: Option<HtmlDocument>,
-    renderer: VelloCpuImageRenderer,
-    rgba: Vec<u8>,
+// This wakes the app when Servo needs a new frame and it relies on the egui context.
+struct ServoWaker {
+    ctx: egui::Context,
+}
+
+impl servo::EventLoopWaker for ServoWaker {
+    // This gives a copy of the waker and it relies on the egui context.
+    fn clone_box(&self) -> Box<dyn servo::EventLoopWaker> {
+        Box::new(ServoWaker {
+            ctx: self.ctx.clone(),
+        })
+    }
+
+    // This asks the app for a new frame and it relies on the egui context.
+    fn wake(&self) {
+        self.ctx.request_repaint();
+    }
+}
+
+// This takes the page news from Servo and it relies on the frame flag and the url list.
+struct ServoDelegate {
+    ctx: egui::Context,
+    frame_ready: Arc<AtomicBool>,
+    url_updates: Arc<Mutex<Vec<String>>>,
+}
+
+impl servo::WebViewDelegate for ServoDelegate {
+    // This marks a new page frame and it relies on the frame flag.
+    fn notify_new_frame_ready(&self, _webview: ServoWebView) {
+        self.frame_ready.store(true, Ordering::Relaxed);
+        self.ctx.request_repaint();
+    }
+
+    // This sends a page address to the address bar and it relies on url_updates.
+    fn notify_url_changed(&self, _webview: ServoWebView, url: Url) {
+        if let Ok(mut updates) = self.url_updates.lock() {
+            updates.clear();
+            updates.push(url.to_string());
+        }
+        self.ctx.request_repaint();
+    }
+}
+
+// This holds the state of the pure Rust engine and it relies on the Servo webview and the software render context.
+struct ServoState {
+    servo: Servo,
+    webview: ServoWebView,
+    context: Rc<SoftwareRenderingContext>,
     texture: Option<egui::TextureHandle>,
-    last_viewport: (u32, u32, f32),
+    frame_ready: Arc<AtomicBool>,
+    size: (u32, u32),
+    last_theme: Option<SiteTheme>,
     needs_paint: bool,
-    scheme: ColorScheme,
-    status: Option<String>,
 }
 
-impl BlitzState {
-    // This builds a Blitz state with its runtime and network provider and it relies on the tokio runtime and blitz_net.
-    fn new(ctx: egui::Context) -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
-        let _guard = rt.enter();
-        let waker_ctx = ctx.clone();
-        let net = Arc::new(blitz_net::Provider::new(Some(Arc::new(move |_| {
-            waker_ctx.request_repaint();
-        }))));
-        let (tx, rx) = mpsc::channel();
-        Self {
-            rt,
-            net,
-            tx,
-            rx,
-            nav_id: 0,
-            doc: None,
-            renderer: VelloCpuImageRenderer::new(1, 1),
-            rgba: Vec::new(),
-            texture: None,
-            last_viewport: (0, 0, 0.0),
-            needs_paint: false,
-            scheme: ColorScheme::Light,
-            status: None,
-        }
-    }
-
-    // This fetches a page in the background and it relies on the blitz_net provider and the fetch channel.
-    fn navigate(&mut self, url_str: &str, ctx: &egui::Context) {
-        let Ok(url) = Url::parse(url_str) else {
-            self.status = Some(format!("Invalid URL: {url_str}"));
-            return;
-        };
-        self.nav_id += 1;
-        let id = self.nav_id;
-        let net = self.net.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        self.status = Some(format!("Loading {url}..."));
-
-        self.rt.spawn(async move {
-            let res = net
-                .fetch_async(blitz_traits::net::Request::get(url))
-                .await
-                .map(|(final_url, bytes)| {
-                    (final_url, String::from_utf8_lossy(bytes.as_ref()).into_owned())
-                })
-                .map_err(|err| format!("Failed to load page: {err:?}"));
-            let _ = tx.send((id, res));
-            ctx.request_repaint();
+impl ServoState {
+    // This starts Servo on the default page and it relies on the Servo builder, the software render context and DEFAULT_URL.
+    fn new(
+        ctx: egui::Context,
+        size: (u32, u32),
+        url_updates: Arc<Mutex<Vec<String>>>,
+    ) -> Option<Self> {
+        let size = (size.0.max(1), size.1.max(1));
+        let context =
+            Rc::new(SoftwareRenderingContext::new(PageSize::new(size.0, size.1)).ok()?);
+        let servo = ServoBuilder::default()
+            .event_loop_waker(Box::new(ServoWaker { ctx: ctx.clone() }))
+            .build();
+        let frame_ready = Arc::new(AtomicBool::new(false));
+        let delegate = Rc::new(ServoDelegate {
+            ctx,
+            frame_ready: frame_ready.clone(),
+            url_updates,
         });
+        let start_url =
+            Url::parse(DEFAULT_URL).unwrap_or_else(|_| Url::parse("about:blank").unwrap());
+        let webview = ServoWebViewBuilder::new(&servo, context.clone())
+            .url(start_url)
+            .hidpi_scale_factor(Scale::new(1.0))
+            .delegate(delegate)
+            .build();
+
+        Some(Self {
+            servo,
+            webview,
+            context,
+            texture: None,
+            frame_ready,
+            size,
+            last_theme: None,
+            needs_paint: true,
+        })
     }
 
-    // This paints the page into the panel and it relies on the Blitz document, the vello renderer and the egui texture.
-    fn render(
-        &mut self,
-        ui: &mut egui::Ui,
-        panel_rect: egui::Rect,
-        nav_url: &mut Option<String>,
-        site_theme: SiteTheme,
-    ) {
-        while let Ok((id, res)) = self.rx.try_recv() {
-            if id != self.nav_id {
-                continue;
-            }
-            match res {
-                Ok((final_url, html)) => {
-                    let _guard = self.rt.enter();
-                    let doc = HtmlDocument::from_html(
-                        &html,
-                        DocumentConfig {
-                            base_url: Some(final_url),
-                            ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
-                            net_provider: Some(self.net.clone()),
-                            ..Default::default()
-                        },
-                    );
-                    self.doc = Some(doc);
-                    self.last_viewport = (0, 0, 0.0);
-                    self.needs_paint = true;
-                    self.status = None;
-                }
-                Err(err) => {
-                    self.doc = None;
-                    self.status = Some(err);
+    // This loads a page in the Servo webview and it relies on the webview load call.
+    fn load(&self, url_str: &str) {
+        if let Ok(url) = Url::parse(url_str) {
+            self.webview.load(url);
+        }
+    }
+
+    // This shows the page in the panel and it relies on the Servo webview, the software render context and the egui texture.
+    fn render(&mut self, ui: &mut egui::Ui, panel_rect: egui::Rect, site_theme: SiteTheme) {
+        let ppp = ui.ctx().pixels_per_point();
+        let w = (panel_rect.width() * ppp).round().max(1.0) as u32;
+        let h = (panel_rect.height() * ppp).round().max(1.0) as u32;
+
+        if self.size != (w, h) {
+            self.size = (w, h);
+            let new_size = PageSize::new(w, h);
+            self.context.resize(new_size);
+            self.webview.resize(new_size);
+            self.needs_paint = true;
+        }
+
+        if self.last_theme != Some(site_theme) {
+            self.last_theme = Some(site_theme);
+            self.webview.notify_theme_change(site_theme.servo_theme());
+            self.needs_paint = true;
+        }
+
+        self.servo.spin_event_loop();
+
+        if self.frame_ready.swap(false, Ordering::Relaxed) || self.needs_paint {
+            self.needs_paint = false;
+            self.webview.paint();
+            self.context.present();
+            if let Some(image) = self
+                .context
+                .read_to_image(Box2D::new(Point2D::new(0, 0), Point2D::new(w as i32, h as i32)))
+            {
+                let pixels = image.into_raw();
+                let color =
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
+                match &mut self.texture {
+                    Some(texture) => texture.set(color, egui::TextureOptions::LINEAR),
+                    None => {
+                        self.texture = Some(ui.ctx().load_texture(
+                            "servo_page",
+                            color,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
                 }
             }
         }
 
-        ui.painter()
-            .rect_filled(panel_rect, CornerRadius::ZERO, WIN98_LIGHT);
-
-        let scale = ui.ctx().pixels_per_point();
-        let w = (panel_rect.width() * scale).round().max(1.0) as u32;
-        let h = (panel_rect.height() * scale).round().max(1.0) as u32;
-
-        if let Some(doc) = &mut self.doc {
-            let _guard = self.rt.enter();
-            if doc.poll(None) {
-                self.needs_paint = true;
+        let resp = ui.interact(
+            panel_rect,
+            ui.scope_id().with("servo_view"),
+            egui::Sense::click_and_drag(),
+        );
+        if resp.hovered() {
+            let pointer = ui.input(|i| i.pointer.hover_pos());
+            if let Some(pos) = pointer {
+                let point = to_webview_point(panel_rect, pos);
+                self.webview
+                    .notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point)));
             }
-            let scheme = site_theme.color_scheme();
-            if self.last_viewport != (w, h, scale) || self.scheme != scheme {
-                self.last_viewport = (w, h, scale);
-                self.scheme = scheme;
-                doc.inner_mut()
-                    .set_viewport(Viewport::new(w, h, scale, scheme));
-                self.renderer.resize(w, h);
-                doc.poll(None);
-                self.needs_paint = true;
+            let delta_y = ui.input(|i| i.smooth_scroll_delta.y) as f64;
+            if delta_y != 0.0 {
+                let point = pointer
+                    .map(|pos| to_webview_point(panel_rect, pos))
+                    .unwrap_or_else(|| WebViewPoint::Device(Point2D::new(0.0, 0.0)));
+                self.webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                    WheelDelta {
+                        x: 0.0,
+                        y: -delta_y,
+                        z: 0.0,
+                        mode: WheelMode::DeltaPixel,
+                    },
+                    point,
+                )));
             }
+        }
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            let point = to_webview_point(panel_rect, pos);
+            self.webview
+                .notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+                    MouseButtonAction::Down,
+                    MouseButton::Primary,
+                    point,
+                )));
+            self.webview
+                .notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
+                    MouseButtonAction::Up,
+                    MouseButton::Primary,
+                    point,
+                )));
+            self.servo.spin_event_loop();
+        }
 
-            let resp = ui.interact(
+        if let Some(texture) = &self.texture {
+            ui.painter().image(
+                texture.id(),
                 panel_rect,
-                ui.scope_id().with("blitz_view"),
-                egui::Sense::click(),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                WIN98_LIGHT,
             );
-            if resp.hovered() {
-                let delta_y = ui.input(|i| i.smooth_scroll_delta.y) as f64;
-                if delta_y != 0.0 {
-                    let mut scroll = doc.viewport_scroll();
-                    scroll.y = (scroll.y - delta_y).max(0.0);
-                    doc.set_viewport_scroll(scroll);
-                    self.needs_paint = true;
-                }
-            }
-            if resp.clicked()
-                && let Some(pos) = resp.interact_pointer_pos()
-                && let Some(hit) = doc.hit(pos.x - panel_rect.min.x, pos.y - panel_rect.min.y)
-            {
-                let mut cur = Some(hit.node_id);
-                while let Some(node_id) = cur {
-                    let Some(node) = doc.get_node(node_id) else {
-                        break;
-                    };
-                    if node.element_data().is_some_and(|e| &*e.name.local == "a")
-                        && let Some(href) = node.attr("href".into())
-                        && let Ok(resolved) = doc.url().join(href)
-                    {
-                        *nav_url = Some(resolved.to_string());
-                        break;
-                    }
-                    cur = node.parent;
-                }
-            }
-
-            if self.needs_paint {
-                self.needs_paint = false;
-                doc.resolve(0.0);
-                self.renderer.reset();
-                self.renderer.render_to_vec(
-                    |scene| paint_scene(scene, doc, scale as f64, w, h, 0, 0),
-                    &mut self.rgba,
-                );
-                let img =
-                    egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &self.rgba);
-                let tex = self.texture.get_or_insert_with(|| {
-                    ui.ctx()
-                        .load_texture("blitz_page", img.clone(), egui::TextureOptions::NEAREST)
-                });
-                tex.set(img, egui::TextureOptions::NEAREST);
-            }
-
-            if let Some(tex) = &self.texture {
-                ui.painter().image(
-                    tex.id(),
-                    panel_rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    WIN98_LIGHT,
-                );
-            }
-        } else if let Some(status) = &self.status {
-            ui.centered_and_justified(|ui| {
-                ui.label(status);
-            });
         }
     }
 }
@@ -537,6 +552,8 @@ struct Browser {
     engine: Option<Engine>,
     focus_bar_once: bool,
     site_theme: SiteTheme,
+    bar_focused: bool,
+    url_updates: Arc<Mutex<Vec<String>>>,
 }
 
 impl Default for Browser {
@@ -547,13 +564,15 @@ impl Default for Browser {
             engine: None,
             focus_bar_once: false,
             site_theme: SiteTheme::Light,
+            bar_focused: false,
+            url_updates: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
 
 // This loads the typed address in the current engine and it relies on the engine variant.
 impl Browser {
-    fn navigate(&mut self, ctx: &egui::Context) {
+    fn navigate(&mut self, _ctx: &egui::Context) {
         let target = self.url.trim();
         if target.is_empty() {
             return ;
@@ -574,15 +593,8 @@ impl Browser {
                     eprintln!("Navigation failed: {err}");
                 }
             }
-            Some(Engine::Blitz(blitz)) => blitz.navigate(&normalized, ctx),
+            Some(Engine::Servo(servo)) => servo.load(&normalized),
             _ => {}
-        }
-    }
-
-    // This opens the default page without typing it in the address bar and it relies on DEFAULT_URL.
-    fn load_start_page(&mut self, ctx: &egui::Context) {
-        if let Some(Engine::Blitz(blitz)) = &mut self.engine {
-            blitz.navigate(DEFAULT_URL, ctx);
         }
     }
 
@@ -626,17 +638,18 @@ impl Browser {
                             last_theme: None,
                         });
                         self.focus_bar_once = true;
-                        self.load_start_page(ui.ctx());
                     }
                     ui.label("wry (WebView2)");
                     ui.add_space(10.0);
-                    if win98_button(ui, "blitz (Pure Rust)").clicked() {
-                        self.engine =
-                            Some(Engine::Blitz(Box::new(BlitzState::new(ui.ctx().clone()))));
+                    if win98_button(ui, "servo (UNSTABLE)").clicked() {
+                        match ServoState::new(ui.ctx().clone(), (1024, 720), self.url_updates.clone())
+                        {
+                            Some(state) => self.engine = Some(Engine::Servo(Box::new(state))),
+                            None => eprintln!("Failed to start Servo"),
+                        }
                         self.focus_bar_once = true;
-                        self.load_start_page(ui.ctx());
                     }
-                    ui.label("pure rust (DISCLAIMER, NO JAVASCRIPT)");
+                    ui.label("pure rust (servo, with JavaScript)");
                 });
             });
     }
@@ -648,10 +661,20 @@ impl eframe::App for Browser {
         let window_rect = ui.max_rect();
         handle_edge_resize(ui, window_rect);
 
+        // This shows the page links and webview navigations in the address bar and it relies on url_updates.
+        if let Ok(mut updates) = self.url_updates.lock() {
+            if let Some(last) = updates.pop() {
+                updates.clear();
+                if !self.bar_focused && last != "about:blank" && last != DEFAULT_URL {
+                    self.url = last;
+                }
+            }
+        }
+
         let title = match &self.engine {
             None => "Virgo",
             Some(Engine::WebView2 { .. }) => "virgo the WebView2 based variant",
-            Some(Engine::Blitz(_)) => "virgo the useless Blitz variant",
+            Some(Engine::Servo(_)) => "virgo the Servo variant",
         };
         draw_win98_title_bar(ui, title);
 
@@ -704,6 +727,7 @@ impl eframe::App for Browser {
                                     || resp.clicked()
                                     || (resp.hovered()
                                         && ui.input(|i| i.pointer.primary_pressed()));
+                                self.bar_focused = resp.has_focus();
                                 enter = resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             });
@@ -724,14 +748,13 @@ impl eframe::App for Browser {
             ui.ctx().request_repaint();
         }
 
-        let mut link_nav = None;
         let content_rect = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(WIN98_BG).inner_margin(Margin::same(4)))
             .show(ui, |ui| {
                 let outer = ui.max_rect();
                 let inner = outer.shrink(2.0);
-                if let Some(Engine::Blitz(blitz)) = &mut self.engine {
-                    blitz.render(ui, inner, &mut link_nav, site_theme);
+                if let Some(Engine::Servo(servo)) = &mut self.engine {
+                    servo.render(ui, inner, site_theme);
                 } else {
                     ui.painter()
                         .rect_filled(inner, CornerRadius::ZERO, WIN98_LIGHT);
@@ -741,10 +764,6 @@ impl eframe::App for Browser {
             })
             .inner;
 
-        if let Some(next_url) = link_nav {
-            self.url = next_url;
-            trigger_nav = true;
-        }
         if trigger_nav {
             self.navigate(ui.ctx());
         }
@@ -754,6 +773,8 @@ impl eframe::App for Browser {
         } else {
             self.url.clone()
         };
+        let nav_updates = self.url_updates.clone();
+        let nav_ctx = ui.ctx().clone();
         if let Some(Engine::WebView2 {
             webview,
             last_bounds,
@@ -788,6 +809,14 @@ impl eframe::App for Browser {
                 match WebViewBuilder::new()
                     .with_theme(site_theme.wry_theme())
                     .with_url(start_url)
+                    .with_navigation_handler(move |url| {
+                        if let Ok(mut updates) = nav_updates.lock() {
+                            updates.clear();
+                            updates.push(url);
+                        }
+                        nav_ctx.request_repaint();
+                        true
+                    })
                     .with_focused(false)
                     .with_bounds(wry_rect)
                     .build_as_child(frame)
@@ -804,8 +833,14 @@ impl eframe::App for Browser {
     }
 }
 
-// This starts the app window and it relies on apply_win98_style.
+// This starts the app window and it relies on apply_win98_style and the Servo TLS provider.
 fn main() -> eframe::Result {
+    if rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .is_err()
+    {
+        eprintln!("The TLS provider was already installed");
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
